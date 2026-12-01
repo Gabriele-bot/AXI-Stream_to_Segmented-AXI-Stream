@@ -115,9 +115,24 @@ Back pressure toward the source (`s_axis_seg_tready`) is deasserted as soon as *
 - Slave segmented stream (`s_clk`): `s_axis_seg_tdata/tvalid/tready` and `s_ena/s_sop/s_eop/s_err/s_mty`.
 - Master AXI-Stream (`m_clk`): `m_axis_tdata/tkeep/tvalid/tready/tlast/tuser`.
 
+### `seg_axis_xlx_2_alt.sv`: Xilinx segmented -> Altera segmented
+
+Combinational adapter from the Xilinx style sideband (`ena/sop/eop/err/mty`) to the Altera F-Tile TX MAC
+style (`inframe/eop_empty/error/skip_crc`). It can be placed after `axis_2_seg_axis_wrapper`.
+
+- `tdata/tvalid/tready`: passed through. `err` -> `error` and `mty` -> `eop_empty`, per segment.
+- `inframe = ena & ~eop`. In the F-Tile a packet is a run of segments with `inframe = 1` (the 0 -> 1 transition
+  is the SOP), and the segment where `inframe` goes back to 0 is the last one: it still carries the last bytes
+  and `eop_empty`/`error` are valid on it. Back to back packets need no gap.
+- `skip_crc`: no Xilinx equivalent, every segment is driven with the `SKIP_CRC` parameter (default 0).
+- Limits: a packet must span at least 2 segments, and the F-Tile ready latency is not handled (valid has to
+  follow ready by the latency set in the IP).
+
+Parameters: `NSEG`, `SEGB`, `SKIP_CRC`.
+
 ## Simulation
 
-`sim/` holds two self-checking testbenches: `tb_axis_2_seg_axis` and `tb_seg_axis_2_axis`. Each prints
+`sim/` holds three self-checking testbenches: `tb_axis_2_seg_axis`, `tb_seg_axis_2_axis` and `tb_seg_axis_xlx_2_alt`. Each prints
 `RESULT: PASS` or `RESULT: FAIL`. The Makefile compiles everything and runs a test on **Vivado xsim**
 and **Questa**.
 

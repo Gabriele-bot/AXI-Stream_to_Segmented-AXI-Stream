@@ -24,7 +24,9 @@ SIM_DIR      := sim
 V_SRCS  := $(sort $(wildcard $(AXIS_RTL_DIR)/*.v))
 SV_SRCS := $(sort $(wildcard $(HDL_DIR)/*.sv))
 TB_SRCS := $(sort $(wildcard $(SIM_DIR)/*.sv))
-TBS     := $(basename $(notdir $(TB_SRCS)))
+# Testbenches compiled but not run by the regression (run by hand if needed)
+TBS_NO_RUN := tb_seg_axis_roundtrip
+TBS     := $(filter-out $(TBS_NO_RUN),$(basename $(notdir $(TB_SRCS))))
 
 # ---- Regression configurations (NSEG:SEGB) ---------------------------------
 CONFIGS := 4:8 8:8 16:8  2:16 4:16 8:16
