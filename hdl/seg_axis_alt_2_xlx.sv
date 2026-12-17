@@ -183,15 +183,47 @@ module seg_axis_alt_2_xlx #(
         end
     end
 
-assign m_axis_seg_tdata     = m_axis_seg_tdata_reg;
-assign m_axis_seg_tvalid    = m_axis_seg_tvalid_reg;
-assign m_axis_seg_tuser_ena = m_axis_seg_tuser_ena_reg;
-assign m_axis_seg_tuser_sop = m_axis_seg_tuser_sop_reg;
-assign m_axis_seg_tuser_eop = m_axis_seg_tuser_eop_reg;
-assign m_axis_seg_tuser_err = m_axis_seg_tuser_err_reg & m_axis_seg_tuser_eop_reg;
-assign m_axis_seg_tuser_mty = m_axis_seg_tuser_mty_reg; 
+    axis_srl_register #(
+        .DATA_WIDTH(NSEG*SEGB*8),
+        .KEEP_ENABLE(0),
+        .KEEP_WIDTH(1),
+        .LAST_ENABLE(0),
+        .ID_ENABLE(0),
+        .ID_WIDTH(1),
+        .DEST_ENABLE(0),
+        .DEST_WIDTH(1),
+        .USER_ENABLE(1),
+        .USER_WIDTH(NSEG*4+NSEG*$clog2(SEGB))
+    ) axis_srl_register_instance (
+        .clk(clk),
+        .rst(rst),
 
-    
+        .s_axis_tdata (m_axis_seg_tdata_reg),
+        .s_axis_tkeep (0),
+        .s_axis_tvalid(m_axis_seg_tvalid_reg),
+        .s_axis_tready(),
+        .s_axis_tlast (0),
+        .s_axis_tid   (0),
+        .s_axis_tdest (0),
+        .s_axis_tuser ({
+            m_axis_seg_tuser_ena_reg,
+            m_axis_seg_tuser_sop_reg,
+            m_axis_seg_tuser_eop_reg,
+            m_axis_seg_tuser_err_reg & m_axis_seg_tuser_eop_reg,
+            m_axis_seg_tuser_mty_reg
+            }),
+
+        .m_axis_tdata (m_axis_seg_tdata),
+        .m_axis_tvalid(m_axis_seg_tvalid),
+        .m_axis_tready(1'b1),
+        .m_axis_tuser ({
+            m_axis_seg_tuser_ena,
+            m_axis_seg_tuser_sop,
+            m_axis_seg_tuser_eop,
+            m_axis_seg_tuser_err,
+            m_axis_seg_tuser_mty
+            })
+    );
 
 endmodule
 
