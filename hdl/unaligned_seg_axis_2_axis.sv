@@ -28,13 +28,13 @@ Configurations:
  */
 module unaligned_seg_axis_2_axis #(
     parameter NSEG       = 8,
-    parameter SEGB       = 16,   // bytes per segment
+    parameter SEGB       = 16, // bytes per segment
     parameter FIFO_DEPTH = 4096,
     parameter ASYNC_FIFO = 1
 )(
     input  wire s_clk,
     input  wire s_rst,
-
+    // unaligned seg axis input
     input  wire [NSEG*SEGB*8-1:0]       s_axis_seg_tdata,
     input  wire                         s_axis_seg_tvalid,
     input  wire [NSEG-1:0]              s_ena,
@@ -46,6 +46,7 @@ module unaligned_seg_axis_2_axis #(
     input  wire m_clk,
     input  wire m_rst,
 
+    // aligned axis output
     output wire [NSEG*SEGB*8-1:0]  m_axis_tdata,
     output wire [NSEG*SEGB-1:0]    m_axis_tkeep,
     output wire                    m_axis_tvalid,
@@ -134,9 +135,6 @@ module unaligned_seg_axis_2_axis #(
         end
     endfunction
 
-    // shift stage: the shift amount is the alignment of the current (or extra-cycle) beat
-    reg [IDXW-1:0] shift_align;
-
     always @(*) begin
 
         m_axis_tdata_int  = {DW{1'b0}};
@@ -154,39 +152,48 @@ module unaligned_seg_axis_2_axis #(
             current_align_next = current_align_reg;
         end
 
-        shift_align = shift_axi_seg_extra_cycle_reg ? current_align_reg_del : current_align_reg;
-
-        if (shift_align == {IDXW{1'b0}}) begin
+        if (current_align_reg == {IDXW{1'b0}}) begin
             // passthrough if no overlap
-            shift_axi_seg_tdata = s_axis_seg_tdata_del;
-            shift_axi_seg_ena   = s_ena_del;
-            shift_axi_seg_sop   = s_sop_del;
-            shift_axi_seg_eop   = s_eop_del;
-            shift_axi_seg_err   = s_err_del;
-            shift_axi_seg_mty   = s_mty_del;
+            shift_axi_seg_tdata  = s_axis_seg_tdata_del;
+            shift_axi_seg_tvalid = s_axis_seg_tvalid_del;
+            shift_axi_seg_ena    = s_ena_del;
+            shift_axi_seg_sop    = s_sop_del;
+            shift_axi_seg_eop    = s_eop_del;
+            shift_axi_seg_err    = s_err_del;
+            shift_axi_seg_mty    = s_mty_del;
         end else begin
-            shift_axi_seg_tdata = {s_axis_seg_tdata_del, save_axi_seg_tdata_reg} >> (shift_align * SEGW);
-            shift_axi_seg_ena   = {s_ena_del,            save_axi_seg_ena_reg  } >> shift_align;
-            shift_axi_seg_sop   = {s_sop_del,            save_axi_seg_sop_reg  } >> shift_align;
-            shift_axi_seg_eop   = {s_eop_del,            save_axi_seg_eop_reg  } >> shift_align;
-            shift_axi_seg_err   = {s_err_del,            save_axi_seg_err_reg  } >> shift_align;
-            shift_axi_seg_mty   = {s_mty_del,            save_axi_seg_mty_reg  } >> (shift_align * MTYW);
+            if (shift_axi_seg_extra_cycle_reg) begin
+                shift_axi_seg_tdata  = {s_axis_seg_tdata_del, save_axi_seg_tdata_reg} >> (current_align_reg_del * SEGW);
+                shift_axi_seg_tvalid = 1'b1;
+                shift_axi_seg_ena    = {s_ena_del,            save_axi_seg_ena_reg  } >> current_align_reg_del;
+                shift_axi_seg_sop    = {s_sop_del,            save_axi_seg_sop_reg  } >> current_align_reg_del;
+                shift_axi_seg_eop    = {s_eop_del,            save_axi_seg_eop_reg  } >> current_align_reg_del;
+                shift_axi_seg_err    = {s_err_del,            save_axi_seg_err_reg  } >> current_align_reg_del;
+                shift_axi_seg_mty    = {s_mty_del,            save_axi_seg_mty_reg  } >> (current_align_reg_del * MTYW);
+            end else begin
+                shift_axi_seg_tdata  = {s_axis_seg_tdata_del, save_axi_seg_tdata_reg} >> (current_align_reg * SEGW);
+                shift_axi_seg_tvalid = s_axis_seg_tvalid_del;
+                shift_axi_seg_ena    = {s_ena_del,            save_axi_seg_ena_reg  } >> current_align_reg;
+                shift_axi_seg_sop    = {s_sop_del,            save_axi_seg_sop_reg  } >> current_align_reg;
+                shift_axi_seg_eop    = {s_eop_del,            save_axi_seg_eop_reg  } >> current_align_reg;
+                shift_axi_seg_err    = {s_err_del,            save_axi_seg_err_reg  } >> current_align_reg;
+                shift_axi_seg_mty    = {s_mty_del,            save_axi_seg_mty_reg  } >> (current_align_reg * MTYW);
+            end
         end
-        shift_axi_seg_tvalid = shift_axi_seg_extra_cycle_reg ? 1'b1 : s_axis_seg_tvalid_del;
 
         flush_save = 1'b0;
         transfer_in_save = 1'b0;
 
-        if (s_axis_seg_tvalid_del || shift_axi_seg_extra_cycle_reg) begin
+        if (shift_axi_seg_tvalid) begin
             transfer_in_save = 1'b1;
 
             if (current_align_reg != {IDXW{1'b0}}) begin
                 enable_read_next = 1'b1;
             end
 
-            if (|(shift_axi_seg_eop & shift_axi_seg_ena) & shift_axi_seg_tvalid) begin
+            if (|(shift_axi_seg_eop & shift_axi_seg_ena)) begin
+                flush_save = 1'b1;
                 if (!(|(s_sop_del & s_ena_del) & s_axis_seg_tvalid_del)) begin
-                    flush_save = 1'b1;
                     enable_read_next = 1'b0;
                 end
             end
@@ -207,7 +214,7 @@ module unaligned_seg_axis_2_axis #(
         for (k = 0; k < NSEG; k = k + 1) begin : g_keep
             mapmty2tkeep #(
                 .SEGB(SEGB)
-                ) mapmty2tkeep_instance (
+            ) mapmty2tkeep_instance (
                 .s_mty       (shift_axi_seg_mty[MTYW*k +: MTYW]),
                 .s_ena       (shift_axi_seg_ena[k] & shift_axi_seg_tvalid),
                 .m_axis_tkeep(shift_axis_tkeep[SEGB*k +: SEGB])

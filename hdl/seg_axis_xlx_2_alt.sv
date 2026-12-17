@@ -69,11 +69,14 @@ module seg_axis_xlx_2_alt #(
       valid_shreg <= 'd0;
     end else begin
       // need to maintain data when valid is not asserted
-      data_shreg[0]      <= (s_axis_seg_tvalid & m_axis_seg_tready) ? s_axis_seg_tdata : data_shreg[0];
-      valid_shreg[0]     <= (s_axis_seg_tvalid & m_axis_seg_tready);
-      inframe_sherg[0]   <= (s_axis_seg_tvalid & m_axis_seg_tready) ?  (s_axis_seg_tuser_ena & ~s_axis_seg_tuser_eop) : inframe_sherg[0];
-      eop_empty_sherg[0] <= (s_axis_seg_tvalid & m_axis_seg_tready) ?  s_axis_seg_tuser_mty : eop_empty_sherg[0];
-      error_sherg[0]     <= (s_axis_seg_tvalid & m_axis_seg_tready) ?  s_axis_seg_tuser_err : error_sherg[0];
+      valid_shreg[0] <= m_axis_seg_tready; // valid = ready, delayed
+      if (m_axis_seg_tready) begin // hold everything while not ready
+        data_shreg[0]      <= s_axis_seg_tdata;
+        inframe_sherg[0]   <= s_axis_seg_tvalid ? (s_axis_seg_tuser_ena & ~s_axis_seg_tuser_eop) : '0;
+        eop_empty_sherg[0] <= s_axis_seg_tvalid ? s_axis_seg_tuser_mty : '0;
+        error_sherg[0]     <= s_axis_seg_tvalid ? s_axis_seg_tuser_err : '0;
+      end
+
       for (i = 1; i < READY_LATENCY; i = i + 1) begin
         data_shreg[i]      <= data_shreg[i-1];
         valid_shreg[i]     <= valid_shreg[i-1];

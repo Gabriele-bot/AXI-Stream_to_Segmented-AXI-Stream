@@ -8,6 +8,8 @@
 #   make vivado-compile  / make questa-compile  (compile only)
 #   make <sim>_<tb>_N<nseg>_S<segb>             (single run, e.g.
 #                                                 make questa_tb_axis_2_seg_axis_N8_S16)
+#   make <sim>_<tb>_N<nseg>_S<segb> GUI=1       (single run in the simulator GUI,
+#                                                 waves added, no PASS/FAIL check)
 #   make clean
 #
 # Override tool locations if they are not in PATH, e.g.
@@ -17,7 +19,7 @@
 SHELL := /bin/bash
 
 # ---- Sources ---------------------------------------------------------------
-AXIS_RTL_DIR := verilog-axis/rtl
+AXIS_RTL_DIR := ../../../../axis/firmware/hdl/verilog-axis/rtl/
 HDL_DIR      := hdl
 SIM_DIR      := sim
 
@@ -43,6 +45,19 @@ XSIM  := $(if $(VIVADO_BIN),$(VIVADO_BIN)/)xsim
 VLIB  := $(if $(QUESTA_BIN),$(QUESTA_BIN)/)vlib
 VLOG  := $(if $(QUESTA_BIN),$(QUESTA_BIN)/)vlog
 VSIM  := $(if $(QUESTA_BIN),$(QUESTA_BIN)/)vsim
+
+# GUI=1 -> open the simulator GUI with waves. Only allowed on a single-run target
+# (<sim>_<tb>_N<nseg>_S<segb>), not on the regression targets.
+GUI ?= 0
+REGRESSION_GOALS := all vivado questa vivado-sim questa-sim
+ifeq ($(GUI),1)
+  ifeq ($(MAKECMDGOALS),)
+    $(error GUI=1 is only available with a single testbench run, e.g. make questa_tb_axis_2_seg_axis_N8_S16 GUI=1)
+  endif
+  ifneq ($(filter $(REGRESSION_GOALS),$(MAKECMDGOALS)),)
+    $(error GUI=1 is not available with '$(filter $(REGRESSION_GOALS),$(MAKECMDGOALS))': use a single testbench run, e.g. make questa_tb_axis_2_seg_axis_N8_S16 GUI=1)
+  endif
+endif
 
 BUILD := build
 VIV_D := $(BUILD)/vivado
@@ -74,7 +89,7 @@ endef
 all: vivado questa
 
 help:
-	@sed -n '2,15p' Makefile
+	@sed -n '2,17p' Makefile
 
 vivado: vivado-sim
 questa: questa-sim
@@ -99,12 +114,18 @@ define vivado_run
 vivado_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)): $(VIV_D)/.compiled
 	@echo "[vivado] $(1) NSEG=$(2) SEGB=$(3) $(if $(4),SIMPLE=$(4))"
 	@cd $(VIV_D) && $(XELAB) xil_defaultlib.$(1) -s $(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)) \
-	    -timescale 1ns/1ps -debug off \
+	    -timescale 1ns/1ps $(if $(filter 1,$(GUI)),-debug typical,-debug off) \
 	    -generic_top NSEG=$(2) -generic_top SEGB=$(3) $(if $(4),-generic_top SIMPLE=$(4)) \
 	    -log ../logs/vivado_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4))_elab.log > /dev/null
+ifeq ($(GUI),1)
+	@echo "log_wave -recursive *; add_wave /; run all" > $(VIV_D)/gui.tcl
+	cd $(VIV_D) && $(XSIM) $(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)) -gui -tclbatch gui.tcl \
+	    -log ../logs/vivado_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)).log
+else
 	@cd $(VIV_D) && $(XSIM) $(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)) -runall \
 	    -log ../logs/vivado_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)).log > /dev/null
 	$$(call check_log,$(LOG_D)/vivado_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)).log,vivado $(1) NSEG=$(2) SEGB=$(3) $(if $(4),SIMPLE=$(4)))
+endif
 endef
 
 # ---- Questa ----------------------------------------------------------------
@@ -120,12 +141,21 @@ define questa_run
 .PHONY: questa_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4))
 questa_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)): $(QST_D)/.compiled
 	@echo "[questa] $(1) NSEG=$(2) SEGB=$(3) $(if $(4),SIMPLE=$(4))"
+ifeq ($(GUI),1)
+	cd $(QST_D) && $(VSIM) -gui -voptargs=+acc work.$(1) \
+	    -GNSEG=$(2) -GSEGB=$(3) -GNP=1000 $(if $(4),-GSIMPLE=$(4)) \
+	    -l ../logs/questa_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)).log \
+	    -do "add wave -r /*; run -all"
+else
 	@cd $(QST_D) && $(VSIM) -c -voptargs=+acc work.$(1) \
-	    -GNSEG=$(2) -GSEGB=$(3) -GNP=100 $(if $(4),-GSIMPLE=$(4)) \
+	    -GNSEG=$(2) -GSEGB=$(3) -GNP=1000 $(if $(4),-GSIMPLE=$(4)) \
 	    -l ../logs/questa_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)).log \
 	    -do "run -all; quit -f" > /dev/null
 	$$(call check_log,$(LOG_D)/questa_$(1)_N$(2)_S$(3)$(if $(4),_SIMPLE$(4)).log,questa $(1) NSEG=$(2) SEGB=$(3) $(if $(4),SIMPLE=$(4)))
+endif
 endef
+#-do "run -all; quit -f" > /dev/null
+#> /dev/null
 
 $(foreach t,$(TBS),$(foreach c,$(CONFIGS),\
   $(eval $(call vivado_run,$(t),$(call cfg_nseg,$c),$(call cfg_segb,$c))) \

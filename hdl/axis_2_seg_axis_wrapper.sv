@@ -114,7 +114,7 @@ module axis_2_seg_axis_wrapper #(
                 .m_axis_seg_tuser_mty(axis_seg_tuser_mty)
             );
         end
-        
+
         if (IS_ASYNC) begin
             axis_async_fifo #(
                 .DEPTH(ASYNC_FIFO_DEPTH),
@@ -161,14 +161,45 @@ module axis_2_seg_axis_wrapper #(
                 })
             );
         end else begin
-            assign m_axis_seg_tdata     = axis_seg_tdata;
-            assign m_axis_seg_tvalid    = axis_seg_tvalid;
-            assign axis_seg_tready      = m_axis_seg_tready;
-            assign m_axis_seg_tuser_ena = axis_seg_tuser_ena;
-            assign m_axis_seg_tuser_sop = axis_seg_tuser_sop;
-            assign m_axis_seg_tuser_eop = axis_seg_tuser_eop;
-            assign m_axis_seg_tuser_err = axis_seg_tuser_err;
-            assign m_axis_seg_tuser_mty = axis_seg_tuser_mty;
+            axis_register #(
+                .DATA_WIDTH(NSEG*SEGB*8),
+                .KEEP_ENABLE(0),
+                .ID_ENABLE(0),
+                .DEST_ENABLE(0),
+                .USER_ENABLE(1),
+                .USER_WIDTH(NSEG*4+NSEG*$clog2(SEGB)), // ena, sop, eop, err and mty
+                .LAST_ENABLE(0),
+                .REG_TYPE(2)
+            ) axis_reg_out_inst (
+                .clk(s_clk),
+                .rst(s_rst),
+
+                .s_axis_tdata (axis_seg_tdata),
+                .s_axis_tvalid(axis_seg_tvalid),
+                .s_axis_tready(axis_seg_tready),
+                .s_axis_tuser ({
+                axis_seg_tuser_ena,
+                axis_seg_tuser_sop,
+                axis_seg_tuser_eop,
+                axis_seg_tuser_err,
+                axis_seg_tuser_mty
+                }),
+                .s_axis_tlast (0),
+                .s_axis_tkeep (0),
+                .s_axis_tid   (0),
+                .s_axis_tdest (0),
+
+                .m_axis_tdata (m_axis_seg_tdata),
+                .m_axis_tvalid(m_axis_seg_tvalid),
+                .m_axis_tready(m_axis_seg_tready),
+                .m_axis_tuser ({
+                m_axis_seg_tuser_ena,
+                m_axis_seg_tuser_sop,
+                m_axis_seg_tuser_eop,
+                m_axis_seg_tuser_err,
+                m_axis_seg_tuser_mty
+                })
+            );
         end
     endgenerate
 

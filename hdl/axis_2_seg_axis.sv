@@ -206,9 +206,11 @@ module axis_2_seg_axis #(
 
     generate
         for (genvar i = 0; i < NSEG; i = i + 1) begin : g_seg_fifo
+
             axis_fifo #(
-                .DEPTH(64),
+                .DEPTH(4), // not in bytes! Do not go below 3
                 .DATA_WIDTH(SEGW),
+                .KEEP_ENABLE(0),
                 .LAST_ENABLE(0),
                 .ID_ENABLE(0),
                 .DEST_ENABLE(0),
@@ -242,79 +244,62 @@ module axis_2_seg_axis #(
     // ------------------------------------------------------------------
     // output rotation: find where the next frame starts
     // ------------------------------------------------------------------
-    reg [IDXW-1:0]            out_offset_reg = {IDXW{1'b0}}, out_offset_next;
+    reg [IDXW-1:0]            out_offset_reg, out_offset_next;
     reg [NSEG-1:0][IDXW-1:0]  out_index_reg = {NSEG*IDXW{1'b0}};
-    reg [NSEG-1:0][IDXW-1:0]  out_index_before_reg = {NSEG*IDXW{1'b0}}, out_index_next;
+    wire [NSEG-1:0][IDXW-1:0] out_index_cur;
 
     reg [NSEG-1:0]      eop_vis, sop_vis;
     reg [2*NSEG-1:0]    temp_eop_ext, temp_sop_ext;
     reg [NSEG-1:0]      temp_eop, temp_sop;
     reg                 eop_found;
     reg [IDXW-1:0]      eop_hi, eop_next_seg;
+    reg [NSEG-1:0]      eop_low, eop_sel;
+    reg [IDXW-1:0]      next_off;
     integer             k;
+
+    generate
+        for (genvar g = 0; g < NSEG; g = g + 1) begin : g_out_index
+            assign out_index_cur[g] = out_offset_reg + g;
+        end
+    endgenerate
 
     always @(*) begin
         out_offset_next = out_offset_reg;
-        out_index_next  = out_index_before_reg;
 
         eop_vis = ena_fifo_out & eop_fifo_out & fifo_tvalid_out & fifo_tready_out;
         sop_vis = ena_fifo_out & sop_fifo_out & fifo_tvalid_out & fifo_tready_out;
 
-        // rotate right by out_offset_reg inside NSEG bits
-        temp_eop_ext = {eop_vis, {NSEG{1'b0}}} >> out_offset_reg;
-        temp_eop     = temp_eop_ext[2*NSEG-1:NSEG] | temp_eop_ext[NSEG-1:0];
+        eop_low = eop_vis & ~({NSEG{1'b1}} << out_offset_reg);
+        eop_sel = |eop_low ? eop_low : eop_vis;
 
-        temp_sop_ext = {sop_vis, {NSEG{1'b0}}} >> out_offset_reg;
-        temp_sop     = temp_sop_ext[2*NSEG-1:NSEG] | temp_sop_ext[NSEG-1:0];
-
-        // highest eop in the rotated view
-        eop_found = 1'b0;
-        eop_hi    = {IDXW{1'b0}};
+        next_off = {IDXW{1'b0}};
         for (k = 0; k < NSEG; k = k + 1) begin
-            if (temp_eop[k]) begin
-                eop_found = 1'b1;
-                eop_hi    = k[IDXW-1:0];
+            if (eop_sel[k]) begin
+                next_off = k[IDXW-1:0] + 1'b1; // segment after the last EOP, wraps NSEG-1 -> 0
             end
         end
-        eop_next_seg = eop_hi + 1'b1; // wraps NSEG-1 -> 0
 
-        if (&(ena_fifo_out & fifo_tvalid_out & fifo_tready_out)) begin
-            // all fifos have data, no need for a new out offset
-            out_offset_next = out_offset_reg;
-        end else begin
-            if (eop_found) begin
-                if (temp_sop[eop_next_seg]) begin
-                    // new subsequent frame starts right here, no need for a new offset
-                    out_offset_next = out_offset_reg;
-                end else begin
-                    out_offset_next = out_offset_reg + eop_next_seg;
-                end
-            end else begin
-                out_offset_next = out_offset_reg;
-            end
-            for (k = 0; k < NSEG; k = k + 1) begin
-                out_index_next[k] = out_offset_next + k;
-            end
+        if (!(&(ena_fifo_out & fifo_tvalid_out & fifo_tready_out)) && |eop_vis && !sop_vis[next_off]) begin
+            out_offset_next = next_off;
         end
+        
     end
 
     always @(posedge clk) begin
         if (rst) begin
-            out_offset_reg       <= {IDXW{1'b0}};
-            out_index_before_reg <= {NSEG*IDXW{1'b0}};
+            out_offset_reg <= {IDXW{1'b0}};
         end else begin
-            out_offset_reg       <= out_offset_next;
-            out_index_before_reg <= out_index_next;
+            out_offset_reg <= out_offset_next;
         end
     end
 
     // ------------------------------------------------------------------
     // skid buffer, no bubble cycles
     // ------------------------------------------------------------------
-    reg                       fifo_out_axis_tready_reg = 1'b0;
+    reg                       fifo_out_axis_tready_reg;
 
     reg [NSEG-1:0][SEGW-1:0]  m_axis_seg_tdata_reg = {DW{1'b0}};
-    reg                       m_axis_tvalid_reg = 1'b0, m_axis_tvalid_next;
+    reg                       m_axis_tvalid_reg, m_axis_tvalid_next;
     reg [NSEG-1:0]            m_ena_reg = {NSEG{1'b0}};
     reg [NSEG-1:0]            m_sop_reg = {NSEG{1'b0}};
     reg [NSEG-1:0]            m_eop_reg = {NSEG{1'b0}};
@@ -322,7 +307,7 @@ module axis_2_seg_axis #(
     reg [NSEG-1:0][MTYW-1:0]  m_mty_reg = {NSEG*MTYW{1'b0}};
 
     reg [NSEG-1:0][SEGW-1:0]  temp_m_axis_seg_tdata_reg = {DW{1'b0}};
-    reg                       temp_m_axis_tvalid_reg = 1'b0, temp_m_axis_tvalid_next;
+    reg                       temp_m_axis_tvalid_reg, temp_m_axis_tvalid_next;
     reg [NSEG-1:0]            temp_m_ena_reg = {NSEG{1'b0}};
     reg [NSEG-1:0]            temp_m_sop_reg = {NSEG{1'b0}};
     reg [NSEG-1:0]            temp_m_eop_reg = {NSEG{1'b0}};
@@ -387,7 +372,7 @@ module axis_2_seg_axis #(
             m_eop_reg <= eop_fifo_out & fifo_tvalid_out;
             m_err_reg <= err_fifo_out & fifo_tvalid_out;
 
-            out_index_reg <= out_index_before_reg;
+            out_index_reg <= out_index_cur;
         end else if (store_axis_temp_to_output) begin
             m_axis_seg_tdata_reg <= temp_m_axis_seg_tdata_reg;
             m_ena_reg <= temp_m_ena_reg;
@@ -411,7 +396,7 @@ module axis_2_seg_axis #(
             temp_m_eop_reg <= eop_fifo_out & fifo_tvalid_out;
             temp_m_err_reg <= err_fifo_out & fifo_tvalid_out;
 
-            temp_out_index_reg <= out_index_before_reg;
+            temp_out_index_reg <= out_index_cur;
         end
 
         if (rst) begin

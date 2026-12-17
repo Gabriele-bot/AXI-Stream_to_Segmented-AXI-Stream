@@ -16,9 +16,14 @@
 
  Random packets are packed back to back (next sop in the segment right after the previous eop) in
  Xilinx style beats (ena/sop/eop/err/mty), with random idle segments between some packets, random
- input valid gaps and random output ready. The Altera style output (inframe/empty/error) is decoded
- the way the F-Tile does (0->1 of inframe is sop, the segment where it goes back to 0 is the last one of the
- packet, eop_empty/error taken from it) and every packet is compared with the one sent: data, size, error.
+ input valid gaps between packets and random output ready. The Altera style output is used as the F-Tile
+ does:
+  - valid is the ready delayed by exactly READY_LATENCY cycles, whether there is something to send or not;
+  - packets are delimited by inframe only (0->1 is sop, the segment where it goes back to 0 is the last one
+    of the packet, eop_empty/error taken from it); an idle cycle is valid = 1 with inframe = 0.
+ Every packet is compared with the one sent: data, size, error.
+ The source never drops valid while a packet is open (the F-Tile would see that as the end of the packet);
+ while its valid is low the other source signals carry random garbage.
  The last packet ends in the last segment of a beat, then the stream stays idle.
 
  Generics: NSEG, SEGB, NP (number of packets)
@@ -51,7 +56,9 @@ module tb_seg_axis_xlx_2_alt #(
     wire  [NSEG*MTYW-1:0] m_empty;
 
     seg_axis_xlx_2_alt #(
-        .NSEG(NSEG), .SEGB(SEGB), .READY_LATENCY(READY_LATENCY)
+        .NSEG(NSEG),
+        .SEGB(SEGB),
+        .READY_LATENCY(READY_LATENCY)
     ) dut (
         .clk(clk),
         .rst(rst),
@@ -167,14 +174,33 @@ module tb_seg_axis_xlx_2_alt #(
     // Driver
     // ---------------------------------------------------------------------------
     bit src_done = 0;
+    bit pkt_open;
+
+    // valid low, random garbage on everything else: none of it must reach the output as packet data
+    task automatic drive_idle();
+        s_tvalid <= 0;
+        s_tdata  <= {(DW/32){$urandom}};
+        s_ena    <= $urandom;
+        s_sop    <= $urandom;
+        s_eop    <= $urandom;
+        s_err    <= $urandom;
+        s_mty    <= {(NSEG*MTYW/32+1){$urandom}};
+    endtask
+
     initial begin
         build_stream();
         repeat (10) @(posedge clk);
         rst <= 0;
         repeat (5) @(posedge clk);
         for (int i = 0; i < bq_data.size(); i++) begin
-            s_tvalid <= 0;
-            if ($urandom_range(0, 3) == 0) repeat ($urandom_range(1, 4)) @(posedge clk);
+            // gaps only when the previous beat left no packet open
+            pkt_open = (i > 0) && bq_ena[i-1][NSEG-1] && !bq_eop[i-1][NSEG-1];
+            if (!pkt_open && $urandom_range(0, 3) == 0) begin
+                repeat ($urandom_range(1, 4)) begin
+                    drive_idle();
+                    @(posedge clk);
+                end
+            end
             s_tdata  <= bq_data[i];
             s_ena    <= bq_ena[i];
             s_sop    <= bq_sop[i];
@@ -185,7 +211,7 @@ module tb_seg_axis_xlx_2_alt #(
             @(posedge clk);
             while (!s_tready) @(posedge clk);
         end
-        s_tvalid <= 0;
+        drive_idle();
         src_done = 1;
     end
 
@@ -242,7 +268,7 @@ module tb_seg_axis_xlx_2_alt #(
     endtask
 
     always @(posedge clk) begin
-        if (!rst && m_tvalid) begin // the MAC samples every valid cycle, ready is not looked at
+        if (!rst && m_tvalid) begin // every valid cycle is sampled, idle ones have inframe = 0
             if (m_skip_crc !== '0) begin
                 $display("ERROR: skip_crc not 0");
                 errors++;
@@ -271,7 +297,7 @@ module tb_seg_axis_xlx_2_alt #(
 
     // ---------------------------------------------------------------------------
     // Protocol checks (ready latency):
-    //  - valid at cycle c is only allowed if ready was high at cycle c - READY_LATENCY
+    //  - valid at cycle c is equal to ready at cycle c - READY_LATENCY (packets to send or not)
     //  - while valid is low the buses keep the value of the previous cycle
     // ---------------------------------------------------------------------------
     logic [READY_LATENCY-1:0] rdy_hist = '0; // rdy_hist[k] = ready k+1 cycles ago
@@ -280,16 +306,19 @@ module tb_seg_axis_xlx_2_alt #(
     logic [NSEG*MTYW-1:0] hold_empty;
     bit                   seen_valid = 0;
     int                   valid_cycles = 0;
+    int                   idle_cycles  = 0; // valid cycles carrying no packet data
 
     always @(posedge clk) begin
         if (!rst) begin
+            if (m_tvalid !== rdy_hist[READY_LATENCY-1]) begin
+                $display("ERROR @%0t: valid = %b, ready %0d cycles before was %b",
+                    $time, m_tvalid, READY_LATENCY, rdy_hist[READY_LATENCY-1]);
+                errors++;
+            end
             if (m_tvalid) begin
                 valid_cycles++;
+                if (m_inframe === '0) idle_cycles++;
                 seen_valid = 1;
-                if (rdy_hist[READY_LATENCY-1] !== 1'b1) begin
-                    $display("ERROR @%0t: valid while ready was low %0d cycles before", $time, READY_LATENCY);
-                    errors++;
-                end
             end else if (seen_valid) begin
                 if (m_tdata !== hold_tdata || m_inframe !== hold_inframe ||
                 m_empty !== hold_empty || m_error !== hold_error) begin
@@ -298,7 +327,7 @@ module tb_seg_axis_xlx_2_alt #(
                 end
             end
         end
-        rdy_hist     <= {rdy_hist, m_tready};
+        rdy_hist     <= {rdy_hist, m_tready & ~rst}; // the DUT ignores ready in reset
         hold_tdata   <= m_tdata;
         hold_inframe <= m_inframe;
         hold_error   <= m_error;
@@ -316,6 +345,11 @@ module tb_seg_axis_xlx_2_alt #(
             timeout++;
         end
         repeat (50) @(posedge clk);
+        // the stream is idle now: valid has to keep following ready (checked above)
+        if (idle_cycles == 0) begin
+            $display("ERROR: no idle valid cycle seen");
+            errors++;
+        end
         if (rx_cnt != NP) begin
             $display("ERROR: received %0d packets, expected %0d", rx_cnt, NP);
             errors++;
@@ -324,7 +358,8 @@ module tb_seg_axis_xlx_2_alt #(
             $display("ERROR: packet still open at the end of the test");
             errors++;
         end
-        $display("NSEG=%0d SEGB=%0d packets=%0d errors=%0d", NSEG, SEGB, rx_cnt, errors);
+        $display("NSEG=%0d SEGB=%0d RL=%0d packets=%0d valid=%0d idle=%0d errors=%0d",
+            NSEG, SEGB, READY_LATENCY, rx_cnt, valid_cycles, idle_cycles, errors);
         if (errors == 0) $display("RESULT: PASS");
         else             $display("RESULT: FAIL");
         $finish;
